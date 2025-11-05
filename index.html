@@ -151,6 +151,21 @@
       }
       .loading-dot:nth-child(1) { animation-delay: -0.32s; }
       .loading-dot:nth-child(2) { animation-delay: -0.16s; }
+      
+      /* Styles for Rich Text Editor */
+      .rich-text-editor:empty:before {
+        content: attr(data-placeholder);
+        color: #9ca3af; /* slate-400 */
+        pointer-events: none;
+        position: absolute;
+      }
+      .dark .rich-text-editor:empty:before {
+        color: #64748b; /* slate-500 */
+      }
+      .rich-text-editor ul {
+        list-style-type: disc;
+        padding-left: 1.5rem;
+      }
     </style>
     <script type="importmap">
 {
@@ -725,7 +740,18 @@ Speculation:
                         <div className="loading-dot bg-slate-500 dark:bg-slate-400"></div>
                     </div>
                   ) : (
-                    <p className="whitespace-pre-wrap font-mono text-sm">{message.text}</p>
+                    isModel ? (
+                        <div
+                            className="prose prose-sm dark:prose-invert max-w-none"
+                            dangerouslySetInnerHTML={{ __html: window.marked.parse(message.text || '') }}
+                        />
+                    ) : (
+                        // User message is already HTML from the rich text editor
+                        <div
+                            className="whitespace-pre-wrap font-mono text-sm"
+                            dangerouslySetInnerHTML={{ __html: message.text }}
+                        />
+                    )
                   )}
                   {isModel && message.sources && message.sources.length > 0 && (
                       <div className="mt-4 pt-3 border-t border-slate-200 dark:border-slate-600">
@@ -803,9 +829,9 @@ Speculation:
 
       // --- From components/ChatInput.tsx ---
       const ChatInput = ({ onSendMessage, isLoading }) => {
-        const [input, setInput] = useState('');
-        const textareaRef = useRef(null);
-        
+        const editorRef = useRef(null);
+        const [hasText, setHasText] = useState(false);
+
         const suggestionPrompts = [
             { label: 'Email', value: 'EO' },
             { label: 'Internal Note', value: 'INV' },
@@ -814,29 +840,36 @@ Speculation:
             { label: 'Quick Summary', value: 'QS' },
             { label: 'Platinum Consult', value: 'PC' },
         ];
-        
-        const handleInputChange = (e) => {
-            setInput(e.target.value);
+
+        const handleContentChange = (e) => {
+            setHasText(e.target.textContent.trim().length > 0);
         };
-        
-        useEffect(() => {
-            if (textareaRef.current) {
-                textareaRef.current.style.height = 'auto';
-                textareaRef.current.style.height = `${textareaRef.current.scrollHeight}px`;
-            }
-        }, [input]);
-        
+
         const handleSubmit = (e) => {
           e.preventDefault();
-          if (input.trim() && !isLoading) {
-            onSendMessage(input.trim());
-            setInput('');
+          const editor = editorRef.current;
+          if (editor && editor.textContent.trim() && !isLoading) {
+            onSendMessage(editor.innerHTML); // Send HTML to preserve formatting
+            editor.innerHTML = '';
+            setHasText(false);
           }
         };
 
         const handleSuggestionClick = (templateKey) => {
-          setInput(`${templateKey}: `);
-          textareaRef.current?.focus();
+          const editor = editorRef.current;
+          if(editor) {
+            editor.focus();
+            document.execCommand('insertText', false, `${templateKey}: `);
+            setHasText(editor.textContent.trim().length > 0);
+          }
+        };
+        
+        const handleFormat = (command) => {
+          const editor = editorRef.current;
+          if (editor) {
+            editor.focus();
+            document.execCommand(command, false, null);
+          }
         };
 
         const handleKeyDown = (e) => {
@@ -845,6 +878,24 @@ Speculation:
             handleSubmit(e);
           }
         };
+        
+        const handlePaste = (e) => {
+            e.preventDefault();
+            const text = e.clipboardData.getData('text/plain');
+            document.execCommand('insertText', false, text);
+        };
+
+        const FormatButton = ({ command, children }) => (
+            <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()} // Prevent editor from losing focus
+                onClick={() => handleFormat(command)}
+                disabled={isLoading}
+                className="p-2 text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-600 rounded-md disabled:opacity-50"
+            >
+                {children}
+            </button>
+        );
 
         return (
           <div className="bg-slate-50/80 dark:bg-slate-900/80 p-4 backdrop-blur-sm">
@@ -861,32 +912,45 @@ Speculation:
                       </button>
                   ))}
               </div>
-              <form onSubmit={handleSubmit} className="flex items-start space-x-4">
-                  <textarea
-                    ref={textareaRef}
-                    value={input}
-                    onChange={handleInputChange}
-                    onKeyDown={handleKeyDown}
-                    placeholder="Type your message here, or select a format to load a template..."
-                    disabled={isLoading}
-                    className="flex-1 bg-white dark:bg-slate-700 text-slate-900 dark:text-white rounded-2xl py-3 px-6 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-50 transition duration-300 ring-1 ring-inset ring-slate-200 dark:ring-0 resize-none overflow-y-hidden max-h-64"
-                    rows="1"
-                    autoComplete="off"
-                  />
+              <div className="flex items-start space-x-4">
+                <div className="flex-1 bg-white dark:bg-slate-700 rounded-2xl ring-1 ring-inset ring-slate-200 dark:ring-0 focus-within:ring-2 focus-within:ring-indigo-500 transition duration-300">
+                    <div
+                        ref={editorRef}
+                        contentEditable={!isLoading}
+                        onInput={handleContentChange}
+                        onKeyDown={handleKeyDown}
+                        onPaste={handlePaste}
+                        data-placeholder="Type your message here, or select a format to load a template..."
+                        className="rich-text-editor relative w-full p-3 min-h-[48px] max-h-64 overflow-y-auto focus:outline-none text-slate-900 dark:text-white"
+                        role="textbox"
+                        aria-multiline="true"
+                    />
+                    <div className="flex items-center justify-start border-t border-slate-200 dark:border-slate-600 p-1">
+                        <FormatButton command="bold">
+                            <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 16 16" fill="currentColor"><path d="M8.21 13.5c-1.93 0-3.04-.9-3.04-2.34 0-1.2.8-2.02 2.13-2.02h.67V8.5H7.21c-1.3 0-2.1.75-2.1 1.8 0 .8.6 1.32 1.56 1.32.92 0 1.5-.42 1.5-1.18h.92c0 1.25-.96 2.06-2.64 2.06zm-1-5.08c0-.7.5-1.18 1.4-1.18.9 0 1.4.5 1.4 1.18 0 .7-.5 1.18-1.4 1.18-.9 0-1.4-.5-1.4-1.18zM4.75 4.5a.75.75 0 000 1.5h1.2c.4 0 .6.18.6.42 0 .22-.17.38-.52.38h-.9a.75.75 0 000 1.5h.9c.82 0 1.5-.4 1.5-1.38 0-.6-.35-1.02-.95-1.18l1.1-.92H4.75z"/></svg>
+                        </FormatButton>
+                        <FormatButton command="italic">
+                            <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 16 16" fill="currentColor"><path d="M7.5 4.75a.75.75 0 000 1.5h.75l-1.5 5.5H5.5a.75.75 0 000 1.5h4a.75.75 0 000-1.5h-.75l1.5-5.5h.75a.75.75 0 000-1.5h-4z"/></svg>
+                        </FormatButton>
+                        <FormatButton command="insertUnorderedList">
+                            <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M2 4.75A.75.75 0 012.75 4h14.5a.75.75 0 010 1.5H2.75A.75.75 0 012 4.75zm0 5A.75.75 0 012.75 9h14.5a.75.75 0 010 1.5H2.75A.75.75 0 012 9.75zm0 5A.75.75 0 012.75 14h14.5a.75.75 0 010 1.5H2.75A.75.75 0 012 14.75z" clipRule="evenodd" /></svg>
+                        </FormatButton>
+                    </div>
+                </div>
                   <button
                     type="submit"
-                    disabled={isLoading || !input.trim()}
+                    onClick={handleSubmit}
+                    disabled={isLoading || !hasText}
                     aria-label="Send message"
-                    className="bg-indigo-600 text-white rounded-full p-3 hover:bg-indigo-500 disabled:bg-indigo-400 dark:disabled:bg-slate-700 disabled:cursor-not-allowed transition-colors duration-300 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-100 dark:focus:ring-offset-slate-800 self-end"
+                    className="bg-indigo-600 text-white rounded-full p-3 hover:bg-indigo-500 disabled:bg-indigo-400 dark:disabled:bg-slate-600 disabled:cursor-not-allowed transition-colors duration-300 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-100 dark:focus:ring-offset-slate-800 self-end"
                   >
                     <SendIcon className="w-6 h-6" />
                   </button>
-              </form>
+              </div>
             </div>
           </div>
         );
       };
-
       // --- SecurityGate Component ---
       const SecurityGate = ({ onSuccess }) => {
         const [answer, setAnswer] = useState('');
@@ -1078,7 +1142,12 @@ Speculation:
           setActiveMobileTab('workspace');
 
           try {
-            const response = await chatSession.sendMessage({ message: prompt });
+            // Since the user message might have HTML, we need to extract the text content for the API
+            const tempDiv = document.createElement('div');
+            tempDiv.innerHTML = prompt;
+            const textPrompt = tempDiv.textContent || tempDiv.innerText || '';
+
+            const response = await chatSession.sendMessage({ message: textPrompt });
             processAndSetResponse(response);
           } catch (e) {
             const errorMessage = e instanceof Error ? e.message : "An unknown error occurred.";
@@ -1090,14 +1159,14 @@ Speculation:
           }
         }, [chatSession]);
 
-        const handleSendMessage = useCallback(async (messageText) => {
+        const handleSendMessage = useCallback(async (messageHtml) => {
           setWorkspaceContent('');
           setIsEditingWorkspace(false); 
 
-          const userMessage = { role: MessageRole.USER, text: messageText };
+          const userMessage = { role: MessageRole.USER, text: messageHtml };
           setMessages(prev => [...prev, userMessage, { role: MessageRole.MODEL, text: '', sources: [] }]);
 
-          await callGemini(messageText);
+          await callGemini(messageHtml);
         }, [callGemini]);
         
         const handleRegenerate = useCallback(async () => {
@@ -1134,7 +1203,15 @@ Speculation:
         
         const handleCopyWorkspace = () => {
             if (!workspaceContent) return;
-            navigator.clipboard.writeText(workspaceContent)
+            
+            // Create a temporary element to parse the HTML content
+            const tempDiv = document.createElement('div');
+            tempDiv.innerHTML = workspaceContent;
+            
+            // Extract the plain text content, which strips the HTML tags
+            const textToCopy = tempDiv.textContent || tempDiv.innerText || '';
+            
+            navigator.clipboard.writeText(textToCopy)
                 .then(() => {
                     setIsCopied(true);
                     setTimeout(() => setIsCopied(false), 2000);
